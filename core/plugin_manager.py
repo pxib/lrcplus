@@ -315,6 +315,12 @@ class PluginManager:
         if player is not None:
             player.media_player.play()
 
+    def play_stream(self, url: str, *, title: str | None = None) -> None:
+        player = self._player()
+        if player is None:
+            raise RuntimeError("The player is not ready to stream audio.")
+        player.load_stream(url, title=title)
+
     def pause(self) -> None:
         player = self._player()
         if player is not None:

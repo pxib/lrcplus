@@ -1,7 +1,7 @@
 # LRCPlus Plugin API
 
-> **Current API version:** 6
-> **Supported plugin API versions:** 1–6
+> **Current API version:** 7
+> **Supported plugin API versions:** 1–7
 
 The LRCPlus Plugin API lets plugins integrate with the player without importing internal UI or manager code.
 
@@ -787,6 +787,18 @@ Returns an integer in milliseconds.
 context.api.play()
 ```
 
+## Play a direct audio URL (v7)
+
+```python
+context.api.play_stream("https://example.org/music/song.mp3", title="Song")
+```
+
+Call on the GUI thread. This opens the URL in Network Playback, replacing the
+current source and preserving the local queue. The display title defaults to
+the URL's host. Seeking is available when the media backend reports a seekable
+source with a known duration. Invalid URLs raise `ValueError`. An unavailable
+player raises `RuntimeError`.
+
 ## Pause
 
 ```python
@@ -1007,6 +1019,7 @@ Suggested `manifest.json`:
 | `get_position()` | Get playback position in milliseconds |
 | `get_duration()` | Get track duration in milliseconds |
 | `play()` | Start playback |
+| `play_stream(url, title=None)` | Open a direct HTTP or HTTPS audio URL (v7) |
 | `pause()` | Pause playback |
 | `toggle_playback()` | Toggle playback |
 | `seek(position_ms)` | Seek to a position in milliseconds |
@@ -1093,6 +1106,10 @@ Keeping those systems separate prevents automatic romanization or furigana from 
 ---
 
 # Version history
+
+## API v7
+
+Adds `api.play_stream()` for plugins that resolve audio links to direct URLs.
 
 ## API v6
 

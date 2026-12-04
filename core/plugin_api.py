@@ -1,4 +1,4 @@
-"""Public LRCPlus Plugin API v6.
+"""Public LRCPlus Plugin API v7.
 
 The API deliberately exposes stable capabilities instead of requiring plugins
 to import internal LRCPlus modules or poke at the main window directly.
@@ -7,13 +7,14 @@ word analysis alongside events, services, settings, menu actions and playback.
 Version 4 adds local audio imports and lyric attachments without restarting playback.
 Version 5 adds lossless lyric documents and preview/save helpers for translations.
 Version 6 adds plugin-owned translation providers for the shared editor workspace.
+Version 7 lets plugins play direct audio URLs.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Callable
 
-PLUGIN_API_VERSION = 6
+PLUGIN_API_VERSION = 7
 MIN_PLUGIN_API_VERSION = 1
 
 
@@ -225,6 +226,10 @@ class LRCPlusAPI:
 
     def play(self) -> None:
         self._manager.play()
+
+    def play_stream(self, url: str, *, title: str | None = None) -> None:
+        """Open a direct HTTP(S) audio URL on the GUI thread, replacing playback."""
+        self._manager.play_stream(url, title=title)
 
     def pause(self) -> None:
         self._manager.pause()

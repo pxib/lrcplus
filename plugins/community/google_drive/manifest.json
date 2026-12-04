@@ -1,0 +1,6 @@
+{
+  "name": "Google Drive Audio",
+  "version": "0.3.0",
+  "description": "Browse public Google Drive folders, stream tracks, and download audio to the queue.",
+  "api_version": 7
+}

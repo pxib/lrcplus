@@ -243,7 +243,7 @@ class AudioController:
             self.load_stream(station.url, station=station)
 
 
-        def load_stream(self, text, *, station=None):
+        def load_stream(self, text, *, station=None, title=None):
             url = parse_stream_url(text)
 
             allow_autoplay = self._sleep_before_track_load()
@@ -272,7 +272,7 @@ class AudioController:
             self.waveform_widget.load_audio(None)
             self.waveform_widget.set_lyric_times([])
             self._sync_waveform_visibility()
-            name = station.name if station else url.host()
+            name = station.name if station else (title or url.host())
             self.setWindowTitle(f"LRCPlus — {name}")
             self._show_network_source(name)
             self.duration_changed(0)
@@ -296,7 +296,7 @@ class AudioController:
             if self.media_player.source() == self._stream_url:
                 self.media_player.setSource(QUrl())
             self._set_live_speed_lock(True)
-            self.statusBar().showMessage(f"Connecting to {self._stream_url.host()}…")
+            self.statusBar().showMessage(f"Opening stream: {self.network_source_label.text()}…")
             self.media_player.setSource(self._stream_url)
             if resume:
                 self._statistics_rebase()
@@ -358,7 +358,7 @@ class AudioController:
                 QMediaPlayer.Error.AccessDeniedError: "Access denied",
                 QMediaPlayer.Error.NetworkError: "Network error",
             }.get(error, "Could not open the audio stream")
-            self.statusBar().showMessage(f"{reason} ({self._stream_url.host()}). Press Play to retry.")
+            self.statusBar().showMessage(f"{reason} ({self.network_source_label.text()}). Press Play to retry.")
 
 
         def _clear_track_lyrics(self):
@@ -1392,7 +1392,7 @@ class AudioController:
             stream_error = getattr(self, "_stream_error", False)
             if stream_url is not None and not stream_error:
                 if status == QMediaPlayer.MediaStatus.StalledMedia:
-                    self.statusBar().showMessage(f"Buffering audio from {self._stream_url.host()}…")
+                    self.statusBar().showMessage(f"Buffering audio: {self.network_source_label.text()}…")
                 elif status in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
                     self.statusBar().clearMessage()
             if (

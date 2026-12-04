@@ -58,7 +58,7 @@ def test_public_api_saves_separate_copy_for_captured_song(document, tmp_path):
     manager._host_window = SimpleNamespace(current_audio_path=Path(document["audio_path"]),
                                           current_lyrics_path=Path(document["lyrics_path"]))
     api = manager.get_api("lyrics_translator")
-    assert api.version == 6
+    assert api.version >= 6
     snapshot = api.get_current_lyrics_document()
     assert snapshot == document
     original_bytes = Path(document["lyrics_path"]).read_bytes()
