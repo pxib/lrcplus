@@ -18,6 +18,11 @@ def get_lrc_generation_mode(path):
     """Return the document-level generated-reading mode stored as [g:mode]."""
     try:
         with open(path, "r", encoding="utf-8-sig") as file:
+            if native_formats.available():
+                metadata = native_formats.read_metadata(file.read())
+                if metadata is not None:
+                    return metadata[1]
+                file.seek(0)
             for raw_line in file:
                 match = GENERATION_MODE_RE.match(raw_line.strip())
                 if match:

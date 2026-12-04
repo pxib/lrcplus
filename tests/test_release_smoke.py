@@ -5,9 +5,10 @@ from threading import Event
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtMultimedia import QAudioDevice, QMediaDevices, QMediaPlayer
 
+from core import rust_playback
 from core.native_audio import audio_probe_executable
 from core.playlists import path_key
 from core.replaygain_cache import file_revision, save_scans
@@ -163,7 +164,7 @@ def test_rust_output_change_resumes_a_paused_track_at_its_position(qapp, tmp_pat
 
 
 @pytest.mark.parametrize(("replace_at", "normalize", "crossfade"), [
-    (None, False, 0), (150, False, 0), (1200, False, 0), (None, True, 0), (None, False, 1),
+    (None, False, 0), (150, False, 0), (1200, False, 0), (1200, True, 0), (None, True, 0), (None, False, 1),
 ])
 def test_rust_gapless_switches_lyrics_without_restarting_the_helper(
     qapp, tmp_path, monkeypatch, replace_at, normalize, crossfade,
@@ -192,6 +193,18 @@ def test_rust_gapless_switches_lyrics_without_restarting_the_helper(
         rows = [(path_key(path), *file_revision(path), gain, None, None, None)
                 for path, gain in zip(paths, (-6, 6))]
         assert save_scans(rows, Event())
+    delayed_gain = Event() if replace_at and normalize else None
+    waiting_for_gain = Event()
+    if delayed_gain is not None:
+        read_tags = rust_playback.read_replaygain
+
+        def delayed_read(path):
+            if path_key(path) == path_key(paths[1]):
+                waiting_for_gain.set()
+                assert delayed_gain.wait(2)
+            return read_tags(path)
+
+        monkeypatch.setattr(rust_playback, "read_replaygain", delayed_read)
 
     window = Player()
     media = window.media_player
@@ -232,10 +245,15 @@ def test_rust_gapless_switches_lyrics_without_restarting_the_helper(
                       "The first half did not reach the queue edit position.", details)
             assert media._rust_next[1].toLocalFile() == discarded.as_posix()
             window.remove_queue_tracks([1])
+            if delayed_gain is not None:
+                # Keep the new track's metadata pending past the first track's EOF.
+                QTimer.singleShot(200, delayed_gain.set)
         _wait_for(lambda: window.last_lyric_text == paths[1].stem and media.position() >= 150,
                   "The player did not switch to the second half and its lyrics.", details)
         assert transitions == [paths[1].as_posix()]
         assert window.current_audio_path == paths[1]
+        if delayed_gain is not None:
+            assert waiting_for_gain.is_set()
         assert media._rust_process is process and media.rust_active and not failures, details()
         assert media.isPlaying() and media.rust_underrun_frames == 0, details()
         if normalize:
@@ -250,5 +268,7 @@ def test_rust_gapless_switches_lyrics_without_restarting_the_helper(
         if crossfade:
             assert 610 <= media.position() < 850, details()
     finally:
+        if delayed_gain is not None:
+            delayed_gain.set()
         window.close()
         window.deleteLater()

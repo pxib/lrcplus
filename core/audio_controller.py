@@ -89,11 +89,11 @@ class AudioController:
                 self._replaygain_tags = tags
                 self._configure_pcm_volume(self.volume_slider.value())
 
-        def _invalidate_gapless_preload(self):
+        def _invalidate_gapless_preload(self, *, refresh=False):
             self._gapless_shuffle_choice = None
             invalidate = getattr(self.media_player, "invalidate_preload", None)
             if invalidate is not None:
-                invalidate()
+                invalidate(refresh=refresh)
 
         def _gapless_next_path(self):
             if getattr(self, "_repeat_remaining", None) is not None:

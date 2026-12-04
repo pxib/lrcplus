@@ -1,5 +1,8 @@
+use crate::ruby::ruby_at;
+
 #[derive(Debug, PartialEq)]
 pub struct TimedLine {
+    pub source_row: usize,
     pub start: f64,
     pub end: Option<f64>,
     pub is_quote: bool,
@@ -17,10 +20,10 @@ pub enum LrcxRecord<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct Timestamp {
-    start: usize,
-    end: usize,
-    seconds: f64,
+pub(crate) struct Timestamp {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) seconds: f64,
 }
 
 fn numeric_prefix(input: &str) -> usize {
@@ -66,7 +69,7 @@ fn timestamp(input: &str, start: usize, delimiter: char) -> Option<Option<Timest
     }))
 }
 
-fn tags(input: &str, open: char, close: char) -> Option<Vec<Timestamp>> {
+pub(crate) fn tags(input: &str, open: char, close: char) -> Option<Vec<Timestamp>> {
     let mut result = Vec::new();
     for (start, _) in input.match_indices(open) {
         if let Some(tag) = timestamp(input, start, close)? {
@@ -147,21 +150,10 @@ fn karaoke_tags(content: &str) -> Option<(Vec<Timestamp>, bool)> {
             if let Some(tag) = timestamp(content, start, '>')? {
                 timestamps.push(tag);
             }
-        } else {
-            let remainder = &content[start + 1..];
-            let Some(end) = remainder.find(['{', '}']) else {
-                continue;
-            };
-            if remainder.as_bytes()[end] != b'}' {
-                continue;
-            }
-            if let Some((base, reading)) = remainder[..end].split_once('|') {
-                if !base.is_empty() && !reading.is_empty() {
-                    ruby_end = start + end + 2;
-                    if !mora {
-                        mora = !tags(reading, '<', '>')?.is_empty();
-                    }
-                }
+        } else if let Some((end, _, reading)) = ruby_at(content, start) {
+            ruby_end = end;
+            if !mora {
+                mora = !tags(reading, '<', '>')?.is_empty();
             }
         }
     }
@@ -180,10 +172,10 @@ fn is_metadata(line: &str) -> bool {
 }
 
 /// Identify timed lines, visual rows and word boundaries in document order.
-/// Markup and authoring metadata are passed through to the editor's model.
+/// Authoring metadata is passed through to the editor's model.
 pub fn scan_lrcx(input: &str) -> Option<Vec<LrcxRecord<'_>>> {
     let mut records = Vec::new();
-    for line in input.trim_start_matches('\u{feff}').split('\n') {
+    for (source_row, line) in input.trim_start_matches('\u{feff}').split('\n').enumerate() {
         let line = line.trim_end_matches('\r');
         if let Some(value) = line
             .strip_prefix("[reading_groups:")
@@ -227,6 +219,7 @@ pub fn scan_lrcx(input: &str) -> Option<Vec<LrcxRecord<'_>>> {
         }
         chunks.push((start, content[cursor..].to_owned()));
         records.push(LrcxRecord::Line(TimedLine {
+            source_row,
             start: first.seconds,
             end,
             is_quote,

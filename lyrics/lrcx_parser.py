@@ -5,8 +5,8 @@ from io import StringIO
 from lyrics import native_formats
 from lyrics.models import LyricLine, LyricSegment
 from lyrics.line_breaks import decode_line_breaks
-from lyrics.formatting import parse_emphasis, parse_quote_prefix
-from lyrics.parser import GENERATION_MODE_RE, normalize_generation_mode
+from lyrics.formatting import _parse_emphasis_python, parse_quote_prefix
+from lyrics.parser import get_lrc_generation_mode as get_lrcx_generation_mode
 from lyrics.reading_groups import valid_reading_groups
 
 
@@ -19,23 +19,15 @@ METADATA_RE = re.compile(r"^\[[A-Za-z][A-Za-z0-9_]*:.*\]$")
 OFFSET_RE = re.compile(r"^\[offset:([+-]?\d+(?:\.\d+)?)\]$", re.IGNORECASE)
 
 
-def get_lrcx_generation_mode(path):
-    """Return the document-level generated-reading mode stored as [g:mode]."""
-    try:
-        with open(path, "r", encoding="utf-8-sig") as file:
-            for raw_line in file:
-                match = GENERATION_MODE_RE.match(raw_line.strip())
-                if match:
-                    return normalize_generation_mode(match.group(1))
-    except OSError:
-        pass
-    return None
-
-
 def get_lrcx_offset(path):
     """Return the LRCX playback offset in milliseconds."""
     try:
         with open(path, "r", encoding="utf-8-sig") as file:
+            if native_formats.available():
+                metadata = native_formats.read_metadata(file.read())
+                if metadata is not None:
+                    return metadata[0]
+                file.seek(0)
             for raw_line in file:
                 match = OFFSET_RE.match(raw_line.strip())
                 if match:
@@ -51,6 +43,11 @@ def _timestamp(match):
 
 def parse_mora_reading(reading, start):
     """Return clean ruby text and its cues, with a pair at each pause."""
+    result = native_formats.parse_mora(reading, start)
+    return _parse_mora_python(reading, start) if result is None else result
+
+
+def _parse_mora_python(reading, start):
     parts = []
     cues = []
     cursor = offset = 0
@@ -75,14 +72,12 @@ def parse_mora_reading(reading, start):
     return "".join(parts), tuple(cues) if valid and tail else ()
 
 
-def _parse_content(content, start_time, split_newlines=False):
-    """Parse one timed LRCX chunk, including structural newline markers."""
-    # LRCX uses the literal ``{\\n}`` token for an in-line visual newline.
-    # Convert it before ruby parsing, then split it back into structural
-    # segments so karaoke timestamps cannot accidentally become attached to
-    # the newline itself.
-    content = str(content or "").replace(r"{\n}", "\n")
-
+def _parse_chunk_python(content, start, has_mora):
+    empty = not content
+    instant = content.startswith(INSTANT_TAG)
+    if instant:
+        content = content[len(INSTANT_TAG):]
+    content = content.replace(r"{\n}", "\n")
     text_parts = []
     ruby_spans = []
     position = 0
@@ -96,70 +91,37 @@ def _parse_content(content, start_time, split_newlines=False):
         base = match.group(1)
         reading = match.group(2)
         text_parts.append(base)
-        ruby_spans.append((offset, offset + len(base), reading))
+        ruby_spans.append((offset, offset + len(base), reading, None if has_mora else ()))
         offset += len(base)
         position = match.end()
 
-    tail = content[position:]
-    if tail:
-        text_parts.append(tail)
+    text_parts.append(content[position:])
+    return start, empty, instant, "".join(text_parts), ruby_spans
 
-    text = ''.join(text_parts)
+
+def _split_chunk(text, ruby_spans, split_newlines):
+    """Keep structural newlines separate in explicitly timed karaoke."""
     if not text:
-        return []
-
-    # Plain LRCX keeps a visual newline inside the single lyric segment.
-    # Explicit karaoke needs structural newline segments so each following
-    # timed chunk can receive its own visual-line index.
+        return
     if not split_newlines or "\n" not in text:
-        seg = LyricSegment(start=start_time, text=text)
-        if ruby_spans:
-            seg.ruby_spans = list(ruby_spans)
-            if len(ruby_spans) == 1 and ruby_spans[0][:2] == (0, len(text)):
-                seg.ruby = ruby_spans[0][2]
-                seg.ruby_source = 'manual'
-        seg.visual_line = 0
-        return [seg]
+        yield text, ruby_spans
+        return
 
-    result = []
-    visual_line = 0
     cursor = 0
     for part in text.splitlines(keepends=True):
-        is_newline = part == "\n"
-        if is_newline:
-            seg = LyricSegment(start=start_time, text="\n")
-            seg.visual_line = visual_line
-            result.append(seg)
-            visual_line += 1
-            cursor += 1
-            continue
-
-        visible = part[:-1] if part.endswith("\n") else part
+        newline = part.endswith("\n")
+        visible = part[:-1] if newline else part
         if visible:
-            seg = LyricSegment(start=start_time, text=visible)
             local_spans = []
-            for a, b, reading in ruby_spans:
+            for a, b, reading, cues in ruby_spans:
                 overlap_a = max(a, cursor)
                 overlap_b = min(b, cursor + len(visible))
                 if overlap_a < overlap_b:
-                    local_spans.append((overlap_a - cursor, overlap_b - cursor, reading))
-            if local_spans:
-                seg.ruby_spans = local_spans
-                if len(local_spans) == 1 and local_spans[0][:2] == (0, len(visible)):
-                    seg.ruby = local_spans[0][2]
-                    seg.ruby_source = 'manual'
-            seg.visual_line = visual_line
-            result.append(seg)
-
-        cursor += len(visible)
-        if part.endswith("\n"):
-            seg = LyricSegment(start=start_time, text="\n")
-            seg.visual_line = visual_line
-            result.append(seg)
-            visual_line += 1
-            cursor += 1
-
-    return result
+                    local_spans.append((overlap_a - cursor, overlap_b - cursor, reading, cues))
+            yield visible, local_spans
+        if newline:
+            yield "\n", []
+        cursor += len(part)
 
 
 def load_lrcx(path, *, infer_ends=True):
@@ -202,10 +164,10 @@ def _scan_lrcx_python(text):
                 chunks = []
                 cursor, time = 0, start
                 for tag in segment_tags:
-                    chunks.append((time, content[cursor:tag.start()]))
+                    chunks.append(_parse_chunk_python(content[cursor:tag.start()], time, has_mora))
                     cursor, time = tag.end(), _timestamp(tag)
-                chunks.append((time, content[cursor:]))
-                yield "line", (start, end, quoted, has_karaoke, has_mora, translation_rows, chunks)
+                chunks.append(_parse_chunk_python(content[cursor:], time, has_mora))
+                yield "line", (start, end, quoted, has_karaoke, translation_rows, chunks)
 
 
 def parse_lrcx(text, *, infer_ends=True):
@@ -222,14 +184,18 @@ def parse_lrcx(text, *, infer_ends=True):
     Editors use infer_ends=False so a following line's timestamp remains a
     dynamic fallback instead of becoming an authored terminal boundary.
     """
+    document = native_formats.parse_document(text, infer_ends)
+    if document is not None:
+        lines, _, _ = document
+        return lines
+    return _parse_lrcx_python(text, infer_ends)
+
+
+def _parse_lrcx_python(text, infer_ends):
     lines = []
     reading_groups = {}
     line_ends = {}
-    records = native_formats.scan_lrcx(text)
-    if records is None:
-        records = _scan_lrcx_python(text)
-
-    for kind, record in records:
+    for kind, record in _scan_lrcx_python(text):
         if kind != "line":
             try:
                 value = json.loads(record)
@@ -242,65 +208,51 @@ def parse_lrcx(text, *, infer_ends=True):
                     reading_groups = value
             continue
 
-        line_start, terminal_end, is_blockquote, has_karaoke, has_mora_tags, translation_lines, chunks = record
+        line_start, terminal_end, is_blockquote, has_karaoke, translation_lines, chunks = record
         segments = []
-        for timestamp, chunk in chunks:
-            if not chunk and segments:
-                # Consecutive tags can mark a word end and a later line end.
-                if segments[-1].end is None:
-                    segments[-1].end = timestamp
-                continue
-            instant = chunk.startswith(INSTANT_TAG)
-            if instant:
-                chunk = chunk[len(INSTANT_TAG):]
-            parsed = _parse_content(chunk, timestamp, split_newlines=has_karaoke)
-            for segment in parsed:
-                segment.instant = instant
-            segments.extend(parsed)
-
-        # Assign visual-line indices after all chunks for this lyric
-        # have been parsed. Timestamped chunks are parsed independently,
-        # so the index must carry across chunk boundaries.
         visual_line = 0
-        for segment in segments:
-            segment.visual_line = visual_line
-            if segment.text == "\n":
-                visual_line += 1
-
-        text = "".join(segment.text for segment in segments)
-        boundaries = []
         boundary = 0
-        for segment in segments:
-            boundary += len(segment.text)
-            boundaries.append(boundary)
-        text, style_spans, offsets = parse_emphasis(text, boundaries)
+        boundaries = []
+        for timestamp, empty, instant, chunk, ruby_spans in chunks:
+            if empty and segments:
+                # Consecutive tags can mark a word end and a later line end.
+                previous, _ = segments[-1]
+                if previous.end is None:
+                    previous.end = timestamp
+                continue
+            for part, annotations in _split_chunk(chunk, ruby_spans, has_karaoke):
+                segment = LyricSegment(timestamp, part, instant=instant, visual_line=visual_line)
+                segments.append((segment, annotations))
+                if part == "\n":
+                    visual_line += 1
+                boundary += len(part)
+                boundaries.append(boundary)
+
+        text = "".join(segment.text for segment, _ in segments)
+        text, style_spans, offsets = _parse_emphasis_python(text, boundaries)
         source_offset = 0
         visible_segments = []
         formatting_end = None
-        for segment in segments:
-            source_end = source_offset + len(segment.text)
+        for segment, annotations in segments:
+            length = len(segment.text)
+            whole_ruby = len(annotations) == 1 and annotations[0][:2] == (0, length)
+            source_end = source_offset + length
             start = offsets[source_offset]
             segment.text = text[start:offsets[source_end]]
-            segment.ruby_spans = [
-                (offsets[source_offset + a] - start, offsets[source_offset + b] - start, reading)
-                for a, b, reading in segment.ruby_spans
-                if offsets[source_offset + a] < offsets[source_offset + b]
-            ]
-            if has_mora_tags:
-                readings = []
-                for a, b, raw_reading in segment.ruby_spans:
-                    reading, cues = parse_mora_reading(raw_reading, segment.start)
-                    if reading:
-                        readings.append((a, b, reading))
-                    if a == 0 and b == len(segment.text):
+            for a, b, reading, cues in annotations:
+                a, b = offsets[source_offset + a] - start, offsets[source_offset + b] - start
+                if a >= b:
+                    continue
+                if cues is None:
+                    reading, cues = _parse_mora_python(reading, segment.start)
+                if reading:
+                    segment.ruby_spans.append((a, b, reading))
+                    if (a, b) == (0, len(segment.text)):
                         segment.mora_cues = cues
-                segment.ruby_spans = readings
-                if segment.ruby is not None or segment.mora_cues:
-                    segment.ruby = (
-                        readings[0][2] if len(readings) == 1
-                        and readings[0][:2] == (0, len(segment.text)) else None
-                    )
-                    segment.ruby_source = "manual" if segment.ruby else None
+            if whole_ruby or segment.mora_cues:
+                if len(segment.ruby_spans) == 1 and segment.ruby_spans[0][:2] == (0, len(segment.text)):
+                    segment.ruby = segment.ruby_spans[0][2]
+                    segment.ruby_source = "manual"
             source_offset = source_end
             if segment.text:
                 visible_segments.append(segment)

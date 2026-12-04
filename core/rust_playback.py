@@ -38,7 +38,7 @@ def _pitch_library():
 
 State = QMediaPlayer.PlaybackState
 Status = QMediaPlayer.MediaStatus
-TRANSPORT_VERSION = b"6"
+TRANSPORT_VERSION = b"7"
 # 300% volume times the largest supported ReplayGain adjustment (+60 dB).
 MAX_TRANSPORT_GAIN = 3000.0
 
@@ -350,16 +350,19 @@ class RustMediaPlayer(GaplessMediaPlayer):
             self._send(f"seek {self._rust_epoch} {position}")
         self._set_rust_position(position)
 
-    def invalidate_preload(self):
+    def invalidate_preload(self, *, refresh=False):
         if not self.rust_active or not self._rust_gapless:
             return super().invalidate_preload()
-        if self._rust_next is not None:
-            self._send(f"clear-next {self._rust_epoch}")
-            self._rust_next = None
-            self._rust_next_tags = None
-            if self._rust_next_tags_job is not None:
-                self._rust_next_tags_job.cancel()
+        had_successor = self._rust_next is not None
+        self._rust_next = None
+        self._rust_next_tags = None
+        if self._rust_next_tags_job is not None:
+            self._rust_next_tags_job.cancel()
         self._rust_preload_resolved = False
+        if refresh and self._rust_state == State.PlayingState and not self.rust_gapless_boundary:
+            self._preload_rust_successor(replacing=had_successor)
+        elif had_successor:
+            self._send(f"clear-next {self._rust_epoch}")
 
     def transition_status(self):
         if self.rust_active and self._rust_gapless:
@@ -369,7 +372,7 @@ class RustMediaPlayer(GaplessMediaPlayer):
             return status, crossfade
         return super().transition_status()
 
-    def _preload_rust_successor(self):
+    def _preload_rust_successor(self, *, replacing=False):
         if not self._rust_gapless or not self._rust_ready or self._rust_preload_resolved:
             return
         process, epoch = self._rust_process, self._rust_epoch
@@ -383,11 +386,14 @@ class RustMediaPlayer(GaplessMediaPlayer):
             if self._rust_rg_options[0] == "off":
                 self._send_rust_successor(ReplayGain())
             else:
+                self._send(f"pending-next {epoch}")
                 if self._rust_next_tags_job is None:
                     job = self._rust_next_tags_job = BackgroundJob(self, "rust-next-replaygain")
                     job.finished.connect(self._send_rust_successor)
                     job.failed.connect(lambda _: self._send_rust_successor(ReplayGain()))
                 self._rust_next_tags_job.start(read_replaygain, path)
+        elif replacing:
+            self._send(f"clear-next {epoch}")
 
     def _send_rust_successor(self, tags):
         if self._rust_next is None or not self._rust_ready:

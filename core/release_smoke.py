@@ -103,6 +103,25 @@ def _check_lyric_editor(window, target):
         reopened.deleteLater()
 
 
+def _check_lyric_engine():
+    from lyrics.native_formats import parse_document, shift_timing, write_document
+
+    source = (
+        "[format:LRCX]\n[g:romaji]\n[offset:-125]\n"
+        "[00:01.000]**{\u97f3|\u304a<00:01.250><00:01.500>\u3068}**<00:02.000>\n"
+    )
+    document = parse_document(source, False)
+    if document is None:
+        raise RuntimeError("The packaged Rust lyric engine could not load the document.")
+    lines, offset, mode = document
+    shifted = shift_timing(lines, 500, 0, 0)
+    if shifted is None or shifted[0].start != 1.5:
+        raise RuntimeError("The packaged Rust lyric engine could not retime the document.")
+    saved = write_document(shifted, offset, mode)
+    if saved is None or parse_document(saved, False) != (shifted, offset, mode):
+        raise RuntimeError("The packaged Rust lyric engine did not preserve the lyric on save.")
+
+
 def _check_rust_transport(window, audio_path):
     media = window.media_player
     failures = []
@@ -251,10 +270,7 @@ def run_release_smoke(window, directory):
         sample = directory / "sample.wav"
         transport_check = _check_playback(window, sample)
         if frozen:
-            from lyrics.native_formats import available
-
-            if not available():
-                raise RuntimeError("The packaged Rust lyric codec could not load.")
+            _check_lyric_engine()
             _check_speed_resampling()
             _check_melody_detection()
             _check_pcm_engine()

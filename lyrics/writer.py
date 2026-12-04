@@ -10,7 +10,7 @@ from lyrics.lrcx_parser import get_lrcx_offset
 from lyrics.furigana import build_furigana_segments
 from lyrics.models import LyricSegment
 from lyrics.line_breaks import encode_line_breaks, reading_source
-from lyrics.formatting import format_emphasis
+from lyrics.formatting import _format_emphasis_python
 from lyrics.reading_groups import valid_reading_groups
 from core.file_io import atomic_write_text
 
@@ -23,6 +23,11 @@ def format_timestamp(seconds: float) -> str:
 
 
 def format_mora_reading(reading, start, cues):
+    result = native_formats.format_mora(reading, start, cues)
+    return _format_mora_python(reading, start, cues) if result is None else result
+
+
+def _format_mora_python(reading, start, cues):
     parts = []
     cursor = 0
     for offset, elapsed in cues:
@@ -147,39 +152,46 @@ def _generation_mode_tag(generation_mode):
 
 
 def serialize_lrc(lines, generation_mode=None) -> str:
-    tag = _generation_mode_tag(generation_mode)
-    header = tag + "\n" if tag else ""
     if native_formats.available():
         lines = list(lines)
-        result = native_formats.write_lrc(header, lines)
+        result = native_formats.write_lrc(generation_mode, lines)
         if result is not None:
             return result
+    tag = _generation_mode_tag(generation_mode)
+    header = tag + "\n" if tag else ""
     return header + "".join(
         f"[{format_timestamp(line.start)}]{_escape_lrc_text(line.text)}\n"
         for line in lines
     )
 
 
-def _prepare_lrcx_segments(line, manual_overrides):
+def _authored_ruby(segment):
+    if not segment.text:
+        return []
+    spans = list(getattr(segment, "ruby_spans", []) or [])
+    if not spans and segment.ruby and getattr(segment, "ruby_source", None) != "generated":
+        return [(0, len(segment.text), segment.ruby)]
+    return spans
+
+
+def _prepare_lrcx_segments(line):
     """Encode inline markup independently of the timing boundaries."""
     result = []
     text_offset = 0
     visual_row = 0
-    for segment in _manual_segments(line, manual_overrides):
+    for segment in _manual_segments(line, None):
         text = segment.text
         if text == "":
             result.append((segment, "", False, False))
             continue
-        ruby_spans = list(getattr(segment, "ruby_spans", []) or [])
-        if not ruby_spans and segment.ruby and getattr(segment, "ruby_source", None) != "generated":
-            ruby_spans = [(0, len(text), segment.ruby)]
+        ruby_spans = _authored_ruby(segment)
         has_mora = False
         if segment.mora_cues and len(ruby_spans) == 1:
             a, b, reading = ruby_spans[0]
             if (a, b) == (0, len(text)):
-                ruby_spans = [(a, b, format_mora_reading(reading, segment.start, segment.mora_cues))]
+                ruby_spans = [(a, b, _format_mora_python(reading, segment.start, segment.mora_cues))]
                 has_mora = True
-        markup = format_emphasis(text, line.style_spans, text_offset, ruby_spans)
+        markup = _format_emphasis_python(text, line.style_spans, text_offset, ruby_spans)
         text_offset += len(text)
         result.append((segment, encode_line_breaks(markup, line.translation_lines, visual_row),
                        markup == "\n", has_mora))
@@ -189,6 +201,19 @@ def _prepare_lrcx_segments(line, manual_overrides):
 
 def serialize_lrcx(lines, manual_overrides=None, offset_ms=0.0, generation_mode=None) -> str:
     lines = list(lines)
+    if manual_overrides:
+        lines = [
+            replace(line, segments=_manual_segments(line, manual_overrides))
+            if not line.has_karaoke and manual_overrides.get(line.text) else line
+            for line in lines
+        ]
+    result = native_formats.write_document(lines, float(offset_ms), generation_mode)
+    if result is not None:
+        return result
+    return _serialize_lrcx_python(lines, offset_ms, generation_mode)
+
+
+def _serialize_lrcx_python(lines, offset_ms, generation_mode):
     output = ["[format:LRCX]", "[version:1]"]
     groups = {str(index): [[a, b, line.text[a:b]] for a, b in valid_reading_groups(line.text, line.reading_groups)]
               for index, line in enumerate(lines) if line.reading_groups}
@@ -205,11 +230,8 @@ def serialize_lrcx(lines, manual_overrides=None, offset_ms=0.0, generation_mode=
     if abs(float(offset_ms)) > 0.0001:
         output.append(f"[offset:{float(offset_ms):.0f}]")
 
-    prepared = [(line, _prepare_lrcx_segments(line, manual_overrides)) for line in lines]
+    prepared = [(line, _prepare_lrcx_segments(line)) for line in lines]
     header = "\n".join(output) + "\n"
-    result = native_formats.write_lrcx(header, prepared)
-    if result is not None:
-        return result
     return header + _write_lrcx_python(prepared)
 
 

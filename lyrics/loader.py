@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from lyrics import native_formats
 from lyrics.lrcx_parser import load_lrcx, get_lrcx_generation_mode
 from lyrics.models import LyricLine
 from lyrics.parser import load_lrc, get_lrc_generation_mode
@@ -22,6 +23,11 @@ def load_lyrics(path, *, infer_ends=True):
         # Respect the declared document format even when an LRCX document was
         # saved with the older .lrc extension.
         with path.open("r", encoding="utf-8-sig") as file:
+            if native_formats.available():
+                native = native_formats.parse_document(file.read(), infer_ends, plain_lrc=True)
+                if native is not None:
+                    return native[0]
+                file.seek(0)
             for raw_line in file:
                 header = raw_line.strip()
                 if header.lower() == "[format:lrcx]":

@@ -377,7 +377,7 @@ class GaplessMediaPlayer(QMediaPlayer):
             self._timer.start()
         self.positionChanged.emit(self._offset)
 
-    def invalidate_preload(self):
+    def invalidate_preload(self, *, refresh=False):
         self._preload_resolved = False
         # Queue edits near a boundary discard already-buffered successor audio
         # and restart at the audible position, so a removed track cannot play.

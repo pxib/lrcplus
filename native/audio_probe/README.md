@@ -69,6 +69,8 @@ The helper preloads one successor on the same stream and advances the queue
 when the outgoing track finishes audibly. For crossfade, the successor's
 position includes the part already heard during the overlap. Queue edits that
 remove buffered successor audio restart at the outgoing track's audible position.
+A replacement is sent immediately, and the helper can hold the handoff briefly
+if the app is still reading the replacement's ReplayGain.
 
 Set `LRCPLUS_RUST_PLAYBACK=0` to use the Qt baseline. Include both the Python
 app and `lrcplus-audio-probe.exe` in Rust memory and CPU measurements.

@@ -20,14 +20,20 @@ use crate::{
 
 const REPORT_INTERVAL: Duration = Duration::from_millis(33);
 const DEVICE_TIMEOUT: Duration = Duration::from_secs(5);
-const VERSION: u32 = 6;
+const SUCCESSOR_TIMEOUT: Duration = Duration::from_secs(1);
+const VERSION: u32 = 7;
+
+enum SuccessorRequest {
+    Clear,
+    Pending,
+    Load(u64, f32, PathBuf),
+}
 
 enum Command {
     Play,
     Pause,
     Seek(u64, u64),
-    Next(u64, u64, f32, PathBuf),
-    ClearNext(u64),
+    Successor(u64, SuccessorRequest),
     Accept(u64, u64),
     Speed(f64),
     Pitch(f64),
@@ -47,14 +53,20 @@ impl Command {
             let id = fields.next()?.parse().ok()?;
             let gain = normalization(fields.next()?)?;
             let path = fields.next().filter(|path| !path.is_empty())?.into();
-            return Some(Self::Next(epoch, id, gain, path));
+            return Some(Self::Successor(
+                epoch,
+                SuccessorRequest::Load(id, gain, path),
+            ));
         }
         let mut fields = line.split_whitespace();
         let command = match fields.next()? {
             "play" => Self::Play,
             "pause" => Self::Pause,
             "seek" => Self::Seek(fields.next()?.parse().ok()?, fields.next()?.parse().ok()?),
-            "clear-next" => Self::ClearNext(fields.next()?.parse().ok()?),
+            "clear-next" => Self::Successor(fields.next()?.parse().ok()?, SuccessorRequest::Clear),
+            "pending-next" => {
+                Self::Successor(fields.next()?.parse().ok()?, SuccessorRequest::Pending)
+            }
             "accept" => Self::Accept(fields.next()?.parse().ok()?, fields.next()?.parse().ok()?),
             "normalization" => Self::Normalization(normalization(fields.next()?)?),
             "equalizer" => return EqSettings::parse(fields).map(Self::Equalizer),
@@ -146,6 +158,7 @@ pub fn run(options: Options) -> Result<()> {
     let mut heard_frames = 0;
     let mut advanced = Instant::now();
     let mut reported = Instant::now();
+    let mut successor_deadline = None;
     loop {
         let command = if playing {
             output.device.check_device()?;
@@ -165,12 +178,15 @@ pub fn run(options: Options) -> Result<()> {
             if output.report_transition(&mut stdout, epoch, frames)? {
                 reported = Instant::now();
             } else if output.drained() {
-                output.device.pause()?;
-                playing = false;
-                if decoder.duration() != 0 {
-                    position = decoder.duration();
+                // The GUI may still be reading the replacement's ReplayGain.
+                if successor_deadline.is_none_or(|deadline| Instant::now() >= deadline) {
+                    output.device.pause()?;
+                    playing = false;
+                    if decoder.duration() != 0 {
+                        position = decoder.duration();
+                    }
+                    output.report(&mut stdout, "ended", epoch, position)?;
                 }
-                output.report(&mut stdout, "ended", epoch, position)?;
             } else if advanced.elapsed() >= DEVICE_TIMEOUT {
                 return Err("the output device stopped playing audio".into());
             } else if reported.elapsed() >= REPORT_INTERVAL {
@@ -221,11 +237,16 @@ pub fn run(options: Options) -> Result<()> {
                 tap.clear();
                 equalizer.reset(output.device.sample_rate, output.device.channels);
                 epoch = next_epoch;
+                successor_deadline = None;
                 heard_frames = 0;
                 advanced = Instant::now();
                 output.report(&mut stdout, "position", epoch, offset)?;
             }
-            Command::ClearNext(request_epoch) if request_epoch == epoch => {
+            Command::Successor(request_epoch, request)
+                if request_epoch == epoch
+                    && library.is_none()
+                    && options.stream_ffmpeg.is_none() =>
+            {
                 if output.next.take().is_some_and(|next| {
                     next.track.clock.end() != 0 || !next.overlap.outgoing.is_empty()
                 }) {
@@ -245,29 +266,26 @@ pub fn run(options: Options) -> Result<()> {
                     advanced = Instant::now();
                     output.report(&mut stdout, "position", epoch, offset)?;
                 }
-            }
-            Command::Next(request_epoch, id, gain, path)
-                if request_epoch == epoch
-                    && output.next.is_none()
-                    && library.is_none()
-                    && options.stream_ffmpeg.is_none() =>
-            {
-                match Decoder::open(&path).and_then(|decoder| {
-                    let mut track =
-                        Track::new(&decoder, output.device.sample_rate, speed, None, 0.0)?;
-                    track.normalization = gain;
-                    Ok(Successor {
-                        id,
-                        decoder,
-                        track,
-                        reported: false,
-                        overlap: Overlap::default(),
-                    })
-                }) {
-                    Ok(next) => output.next = Some(next),
-                    Err(_) => {
-                        writeln!(stdout, "unavailable {epoch} {id}")?;
-                        stdout.flush()?;
+                successor_deadline = matches!(request, SuccessorRequest::Pending)
+                    .then(|| Instant::now() + SUCCESSOR_TIMEOUT);
+                if let SuccessorRequest::Load(id, gain, path) = request {
+                    match Decoder::open(&path).and_then(|decoder| {
+                        let mut track =
+                            Track::new(&decoder, output.device.sample_rate, speed, None, 0.0)?;
+                        track.normalization = gain;
+                        Ok(Successor {
+                            id,
+                            decoder,
+                            track,
+                            reported: false,
+                            overlap: Overlap::default(),
+                        })
+                    }) {
+                        Ok(next) => output.next = Some(next),
+                        Err(_) => {
+                            writeln!(stdout, "unavailable {epoch} {id}")?;
+                            stdout.flush()?;
+                        }
                     }
                 }
             }
@@ -299,7 +317,7 @@ pub fn run(options: Options) -> Result<()> {
             Command::Observe(enabled) => tap.set_enabled(enabled),
             Command::Crossfade(milliseconds) => crossfade_ms = milliseconds,
             Command::Quit => break,
-            Command::Next(..) | Command::ClearNext(..) | Command::Accept(..) => {}
+            Command::Successor(..) | Command::Accept(..) => {}
         }
     }
     Ok(())

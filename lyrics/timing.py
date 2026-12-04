@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import math
 import re
 
+from lyrics import native_formats
+
 
 def _finite(value):
     return isinstance(value, (int, float)) and math.isfinite(value)
@@ -40,6 +42,10 @@ def shift_timing(lines, delta_ms, *, first=0, last=None):
     last = len(lines) - 1 if last is None else last
     if not 0 <= first <= last < len(lines):
         raise ValueError("Choose a valid range of lyric lines.")
+    if type(lines) is list:
+        native = native_formats.shift_timing(lines, delta_ms, first, last)
+        if native is not None:
+            return native
     delta = delta_ms / 1000.0
 
     def move(value):
@@ -88,6 +94,9 @@ def validate_timing(lines, *, duration_ms=None, offset_ms=0.0):
     """
     if not _finite(offset_ms):
         raise ValueError("The lyric offset must be a finite number of milliseconds.")
+    native = native_formats.validate_timing(lines, duration_ms, offset_ms)
+    if native is not None:
+        return [TimingIssue(index, message) for index, message in native]
     issues = []
     duration = duration_ms / 1000.0 if _finite(duration_ms) and duration_ms > 0 else None
     offset = offset_ms / 1000.0

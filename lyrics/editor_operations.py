@@ -3,6 +3,7 @@
 from copy import deepcopy
 from difflib import SequenceMatcher
 
+from lyrics import native_formats
 from lyrics.models import LyricLine, LyricSegment
 from lyrics.karaoke_timing import segment_end
 from lyrics.formatting import parse_emphasis, parse_quote_prefix
@@ -181,6 +182,34 @@ def correct_line_text(line, text, change=None):
 
 def split_lyric_line(line, position, *, fallback_end=None):
     """Split visible text; interpolate only the chunk crossed by the cursor."""
+    if native_formats.available() and 0 < position < len(line.text):
+        result = native_formats.split_line(line, position, fallback_end, _split_ruby_pieces(line, position))
+        if result is not None:
+            return result
+    return _split_lyric_line_python(line, position, fallback_end=fallback_end)
+
+
+def _split_ruby_pieces(line, position):
+    cursor = 0
+    for segment in line.segments:
+        end = cursor + len(segment.text)
+        if cursor < position < end:
+            from lyrics.furigana import split_reading_by_text_ranges
+
+            pieces = []
+            cut = position - cursor
+            for first, last, reading in _ruby_spans(segment):
+                if first < cut < last:
+                    base = segment.text[first:last]
+                    for a, b in ((0, cut - first), (cut - first, last - first)):
+                        piece, = split_reading_by_text_ranges(base, reading, [(a, b)])
+                        pieces.append((base, reading, a, b, piece))
+            return pieces
+        cursor = end
+    return []
+
+
+def _split_lyric_line_python(line, position, *, fallback_end=None):
     if not 0 < position < len(line.text) or not line.text[:position].strip() or not line.text[position:].strip():
         raise ValueError("Place the cursor between two non-empty parts of the lyric.")
     original = line.segments or [LyricSegment(line.start, line.text)]
@@ -245,6 +274,13 @@ def split_lyric_line(line, position, *, fallback_end=None):
 
 def merge_lyric_lines(lines, separator=" "):
     """Combine adjacent lyrics, retaining each original chunk's absolute time."""
+    native = native_formats.merge_lines(lines, separator)
+    if native is not None:
+        return native
+    return _merge_lyric_lines_python(lines, separator)
+
+
+def _merge_lyric_lines_python(lines, separator):
     if len(lines) < 2:
         raise ValueError("Select at least two adjacent lyric lines to merge.")
     if any(second.start < first.start for first, second in zip(lines, lines[1:])):

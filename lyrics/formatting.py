@@ -2,6 +2,8 @@
 
 import re
 
+from lyrics import native_formats
+
 
 def parse_quote_prefix(source):
     """Recognize one quote level at the start of a timed lyric."""
@@ -18,6 +20,13 @@ def parse_emphasis(source, boundaries=()):
     The offset map lets ruby and karaoke retain their original ownership.
     """
     source = str(source)
+    native = native_formats.parse_emphasis(source, boundaries)
+    if native is not None:
+        return native
+    return _parse_emphasis_python(source, boundaries)
+
+
+def _parse_emphasis_python(source, boundaries):
     escaped = set()
     removed = set()
     cursor = 0
@@ -134,6 +143,14 @@ def _transition(before, after):
 
 def format_emphasis(text, spans, offset=0, ruby_spans=()):
     """Serialize a slice of visible text without closing styles at timed cuts."""
+    if not ruby_spans:
+        native = native_formats.format_emphasis(text, spans, offset)
+        if native is not None:
+            return native
+    return _format_emphasis_python(text, spans, offset, ruby_spans)
+
+
+def _format_emphasis_python(text, spans, offset, ruby_spans):
     opens = {}
     closes = {}
     cursor = 0

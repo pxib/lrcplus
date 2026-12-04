@@ -1,0 +1,33 @@
+[package]
+name = "lrcplus-lyric-editor"
+version = "0.1.0"
+edition = "2021"
+publish = false
+default-run = "lrcplus-lyric-editor"
+
+[dependencies]
+lrcplus-lyric-formats = { path = "../lyric_formats" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "2.7"
+unicode-linebreak = "0.1.5"
+unicode-segmentation = "1"
+
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.33.3", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+rfd = { version = "0.15.4", default-features = false }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

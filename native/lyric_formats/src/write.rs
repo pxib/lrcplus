@@ -19,7 +19,7 @@ pub struct PreparedLine<'a> {
     pub segments: Vec<PreparedSegment<'a>>,
 }
 
-fn timestamp(output: &mut String, seconds: f64, open: char, close: char) {
+pub(crate) fn timestamp(output: &mut String, seconds: f64, open: char, close: char) {
     let positive = seconds.max(0.0);
     // Match Python float floor division at values just below a minute boundary.
     let minutes = ((positive - positive % 60.0) / 60.0).round() as u64;

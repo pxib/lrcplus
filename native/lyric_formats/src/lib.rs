@@ -1,7 +1,20 @@
+mod document;
+mod editing;
+mod metadata;
 mod parse;
+mod ruby;
+mod style;
+mod timing;
+mod wire;
 mod write;
 
+pub use document::{LyricDocument, LyricLine, LyricSegment};
+pub use editing::{merge_lines, shift_timing, split_line};
+pub use metadata::{generation_mode, read_metadata, Metadata};
 pub use parse::{parse_lrc, scan_lrcx, LrcxRecord, TimedLine};
+pub use ruby::{format_mora, format_ruby, parse_mora, parse_ruby, MoraCue, RubySpan};
+pub use style::{format_emphasis, parse_emphasis, StyleSpan};
+pub use timing::validate_timing;
 pub use write::{write_lrc, write_lrcx, PreparedLine, PreparedSegment};
 
 use std::{slice, str};
@@ -27,6 +40,10 @@ impl<'a> Reader<'a> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?) as usize)
     }
 
+    fn index(&mut self) -> Option<i64> {
+        Some(i64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+
     fn text(&mut self) -> Option<&'a str> {
         let len = self.count()?;
         str::from_utf8(self.take(len)?).ok()
@@ -48,6 +65,12 @@ impl<'a> Reader<'a> {
     fn flags(&mut self) -> Option<u8> {
         Some(self.take(1)?[0])
     }
+
+    fn cues(&mut self) -> Option<Vec<MoraCue>> {
+        (0..self.count()?)
+            .map(|_| Some((self.count()?, self.time()?)))
+            .collect()
+    }
 }
 
 fn count(output: &mut Vec<u8>, value: usize) -> Option<()> {
@@ -68,6 +91,15 @@ fn optional_time(output: &mut Vec<u8>, value: Option<f64>) {
     }
 }
 
+fn write_cues(output: &mut Vec<u8>, cues: &[MoraCue]) -> Option<()> {
+    count(output, cues.len())?;
+    for &(offset, elapsed) in cues {
+        count(output, offset)?;
+        output.extend(elapsed.to_le_bytes());
+    }
+    Some(())
+}
+
 fn transform(operation: u8, data: &[u8]) -> Option<Vec<u8>> {
     let mut input = Reader(data);
     let mut output = Vec::new();
@@ -83,7 +115,7 @@ fn transform(operation: u8, data: &[u8]) -> Option<Vec<u8>> {
                 text(&mut output, lyric)?;
             }
         }
-        1 => {
+        1 | 4 => {
             let records = scan_lrcx(input.text()?)?;
             count(&mut output, records.len())?;
             for record in records {
@@ -112,7 +144,24 @@ fn transform(operation: u8, data: &[u8]) -> Option<Vec<u8>> {
                         count(&mut output, line.chunks.len())?;
                         for (start, chunk) in line.chunks {
                             output.extend(start.to_le_bytes());
-                            text(&mut output, &chunk)?;
+                            if operation == 1 {
+                                text(&mut output, &chunk)?;
+                            } else {
+                                let instant = chunk.strip_prefix("<instant>");
+                                output.push(
+                                    u8::from(chunk.is_empty()) | (u8::from(instant.is_some()) << 1),
+                                );
+                                let (base, spans) =
+                                    parse_ruby(instant.unwrap_or(&chunk), start, line.has_mora)?;
+                                text(&mut output, &base)?;
+                                count(&mut output, spans.len())?;
+                                for span in spans {
+                                    count(&mut output, span.start)?;
+                                    count(&mut output, span.end)?;
+                                    text(&mut output, &span.reading)?;
+                                    write_cues(&mut output, &span.cues)?;
+                                }
+                            }
                         }
                     }
                 }
@@ -162,7 +211,36 @@ fn transform(operation: u8, data: &[u8]) -> Option<Vec<u8>> {
             }
             output = result.into_bytes();
         }
-        _ => return None,
+        5 => {
+            let start = input.time()?;
+            let (reading, cues) = parse_mora(input.text()?, start)?;
+            text(&mut output, &reading)?;
+            write_cues(&mut output, &cues)?;
+        }
+        6 => {
+            let start = input.time()?;
+            let reading = input.text()?;
+            output = format_mora(reading, start, &input.cues()?)?.into_bytes();
+        }
+        7 => {
+            let entries = input.count()?;
+            for _ in 0..entries {
+                let length = input.count()?;
+                let start = input.time()?;
+                let spans = (0..input.count()?)
+                    .map(|_| Some((input.index()?, input.index()?, input.text()?)))
+                    .collect::<Option<Vec<_>>>()?;
+                let (has_mora, markers) = format_ruby(length, start, spans, &input.cues()?)?;
+                output.push(u8::from(has_mora));
+                count(&mut output, markers.len())?;
+                for (opening, closing, suffix) in markers {
+                    count(&mut output, opening)?;
+                    count(&mut output, closing)?;
+                    text(&mut output, &suffix)?;
+                }
+            }
+        }
+        _ => wire::transform(operation, &mut input, &mut output)?,
     }
     input.0.is_empty().then_some(output)
 }

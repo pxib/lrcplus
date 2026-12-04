@@ -552,7 +552,10 @@ def test_queue_play_next_moves_existing_entries_instead_of_copying(queue_player,
     a, b, c, d = tracks
     window.replace_queue(tracks)
     window.play_queue_index(1)
+    published_priorities = []
+    window.queue_changed.connect(lambda: published_priorities.append(list(window._priority_queue_indices)))
     window.move_queue_tracks_next([0, 1, 3])
+    assert published_priorities == [[1, 2]]
     assert window.playlist == [b, a, d, c]
     assert window.current_index == 0
     window.shuffle_enabled = True

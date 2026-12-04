@@ -1,0 +1,22 @@
+[package]
+name = "lrcplus-slint-preview"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["software"]
+software = ["slint/renderer-software"]
+femtovg = ["slint/renderer-femtovg"]
+
+[dependencies]
+lrcplus-lyric-formats = { path = "../lyric_formats" }
+rfd = { version = "0.15.4", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "raw-window-handle-06", "compat-1-2"] }
+unicode-linebreak = "0.1.5"
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[build-dependencies]
+slint-build = "1.19"

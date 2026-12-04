@@ -4,7 +4,7 @@ import pytest
 
 from lyrics.models import LyricLine, LyricSegment
 from lyrics.writer import serialize_lrcx
-from lyrics.lrcx_parser import _parse_content, parse_lrcx
+from lyrics.lrcx_parser import parse_lrcx
 from ui.lrc_editor import LrcEditorDialog
 
 
@@ -22,7 +22,8 @@ def test_inline_ruby_does_not_split_karaoke_chunk():
 
 
 def test_inline_ruby_load_keeps_one_chunk():
-    segments = _parse_content('{描|が}き', 41.922)
+    line, = parse_lrcx('[00:41.922]{描|が}き')
+    segments = line.segments
     assert len(segments) == 1
     assert segments[0].text == '描き'
     assert segments[0].ruby_spans == [(0, 1, 'が')]

@@ -9,7 +9,7 @@ class QueueControllerMixin:
     def _notify_queue_changed(self):
         invalidate = getattr(self, "_invalidate_gapless_preload", None)
         if invalidate is not None:
-            invalidate()
+            invalidate(refresh=True)
         self.update_transport_buttons()
         self.queue_changed.emit()
 
@@ -38,15 +38,19 @@ class QueueControllerMixin:
             self._priority_queue_indices = [i for i in priority if i != 0]
         self._notify_queue_changed()
 
-    def reorder_queue(self, order):
+    def reorder_queue(self, order, *, priority=None):
         # Indices identify occurrences, so repeated tracks stay distinct.
         if len(order) != len(self.playlist) or sorted(order) != list(range(len(self.playlist))):
             return
         inverse = {old: new for new, old in enumerate(order)}
         self.playlist = [self.playlist[i] for i in order]
         self.current_index = inverse.get(self.current_index, -1)
-        priority = {inverse[i] for i in getattr(self, "_priority_queue_indices", []) if i in inverse}
-        self._priority_queue_indices = sorted(priority)
+        if priority is None:
+            self._priority_queue_indices = sorted(
+                {inverse[i] for i in getattr(self, "_priority_queue_indices", []) if i in inverse}
+            )
+        else:
+            self._priority_queue_indices = [inverse[i] for i in priority]
         self._notify_queue_changed()
 
     def move_queue_tracks_next(self, indices):
@@ -58,9 +62,7 @@ class QueueControllerMixin:
         insert_at = remaining.index(self.current_index) + 1 if self.current_index in remaining else 0
         order = remaining[:insert_at] + selected + remaining[insert_at:]
         priority = selected + [i for i in self._priority_queue_indices if i not in selected]
-        self.reorder_queue(order)
-        self._priority_queue_indices = [order.index(i) for i in priority]
-        self._notify_queue_changed()
+        self.reorder_queue(order, priority=priority)
 
     def play_queue_index(self, index):
         if not 0 <= index < len(self.playlist):

@@ -1,0 +1,482 @@
+import { Button, LineEdit, ListView, Palette, Slider } from "std-widgets.slint";
+
+export enum PlaybackAction {
+    previous, next, shuffle, repeat, mute, gapless, set-a, set-b, clear-loop
+}
+
+export enum PlaybackValue {
+    volume, speed, crossfade
+}
+
+export struct QueueTrack {
+    title: string,
+    source-index: int,
+}
+
+export struct LyricCell {
+    base: string,
+    reading: string,
+    base-fill: float,
+    ruby-fill: float,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    underline: bool,
+}
+
+export struct LyricRow {
+    group: int,
+    seek-seconds: float,
+    translation: bool,
+    quote: bool,
+    cells: [LyricCell],
+}
+
+component KaraokeText inherits Rectangle {
+    in property <string> text;
+    in property <length> size;
+    in property <int> weight;
+    in property <color> ink;
+    in property <float> progress;
+    in property <bool> italic;
+    in property <bool> underline;
+    in property <bool> strike;
+
+    preferred-width: label.preferred-width;
+    preferred-height: label.preferred-height;
+
+    label := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        font-size: root.size;
+        font-weight: root.weight;
+        font-italic: root.italic;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: root.ink;
+    }
+    if root.underline || root.strike : Rectangle {
+        width: label.preferred-width;
+        y: root.underline ? (root.height + root.size) / 2 - 2px : root.height / 2;
+        height: 1px;
+        background: root.ink;
+    }
+    if root.underline && root.strike : Rectangle {
+        width: label.preferred-width;
+        y: root.height / 2;
+        height: 1px;
+        background: root.ink;
+    }
+    if root.progress > 0 : Rectangle {
+        x: (root.width - label.preferred-width) / 2;
+        width: label.preferred-width * root.progress;
+        height: parent.height;
+        clip: true;
+        Text {
+            x: 0;
+            width: label.preferred-width;
+            height: parent.height;
+            text: root.text;
+            font-size: root.size;
+            font-weight: root.weight;
+            font-italic: root.italic;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: #ffb347;
+        }
+    }
+}
+
+component LyricBlock inherits Rectangle {
+    in property <LyricCell> cell;
+    in property <bool> active;
+    in property <bool> translation;
+    in property <bool> quote;
+
+    preferred-width: max(main-text.preferred-width, reading.preferred-width);
+    min-width: self.preferred-width;
+    height: 55px;
+
+    reading := KaraokeText {
+        y: 0;
+        height: 19px;
+        width: parent.width;
+        text: root.cell.reading;
+        size: 13px;
+        weight: 500;
+        ink: root.active ? #e9e4dc : #a9adb5;
+        progress: root.active ? root.cell.ruby-fill : 0;
+    }
+    main-text := KaraokeText {
+        y: root.translation ? 13px : 18px;
+        height: 36px;
+        width: parent.width;
+        text: root.cell.base;
+        size: root.translation ? 17px : (root.quote ? 23px : 25px);
+        weight: root.cell.bold ? 750 : (root.translation ? 400 : 600);
+        italic: root.cell.italic;
+        strike: root.cell.strike;
+        underline: root.cell.underline;
+        ink: root.active ? #f5f4f0 : #b9bdc6;
+        progress: root.active ? root.cell.base-fill : 0;
+    }
+}
+
+export component Preview inherits Window {
+    title: "LRCPlus · Slint Preview";
+    preferred-width: 1060px;
+    preferred-height: 690px;
+    min-width: 750px;
+    min-height: 480px;
+    background: #ecf1ee;
+    default-font-family: "Segoe UI";
+    default-font-size: 14px;
+    init => { Palette.color-scheme = ColorScheme.light; }
+
+    in property <string> track-title;
+    in property <string> artist;
+    in property <string> status;
+    in property <string> lyrics-notice;
+    in property <string> queue-notice;
+    in property <[QueueTrack]> queue;
+    in-out property <string> query;
+    in property <int> selected-track: -1;
+    in property <bool> importing;
+    in property <[LyricRow]> rows;
+    in property <int> active-group: -1;
+    in property <int> active-row;
+    in-out property <float> position-seconds;
+    in property <float> duration-seconds;
+    in property <bool> playing;
+    in property <bool> ready;
+    in property <bool> can-previous;
+    in property <bool> can-next;
+    in property <bool> shuffle;
+    in property <string> repeat-label;
+    in property <bool> muted;
+    in property <bool> gapless;
+    in-out property <float> volume;
+    in-out property <float> speed;
+    in-out property <float> crossfade;
+    in property <bool> loop-available;
+    in property <float> loop-a: -1;
+    in property <float> loop-b: -1;
+    in property <string> loop-notice;
+    out property <bool> scrubbing;
+    callback toggle-playback();
+    callback seek(float);
+    callback playback-action(PlaybackAction);
+    callback playback-value(PlaybackValue, float);
+    callback open-folder();
+    callback open-playlist();
+    callback filter-queue(string);
+    callback select-track(int);
+    callback reset-queue-scroll();
+    callback reset-lyrics-scroll();
+
+    changed active-row => { root.follow(); }
+    changed selected-track => {
+        if (root.query == "" && root.selected-track >= 0) {
+            queue-list.ensure-row-visible(root.selected-track, ScrollBehavior.instant);
+        }
+    }
+    reset-queue-scroll => { queue-list.content-y = 0px; }
+    reset-lyrics-scroll => {
+        lyric-list.content-y = 0px;
+    }
+
+    function follow() {
+        if (root.active-group >= 0) {
+            lyric-list.ensure-row-visible(root.active-row, ScrollBehavior.smooth);
+        }
+    }
+
+    pure function clock(seconds: float) -> string {
+        return "\{floor(seconds / 60)}:" + (mod(floor(seconds), 60) < 10 ? "0" : "") + "\{mod(floor(seconds), 60)}";
+    }
+
+    pure function loop-clock(seconds: float) -> string {
+        return root.clock(seconds) + ".\{mod(floor(seconds * 10), 10)}";
+    }
+
+    VerticalLayout {
+        padding-left: 26px;
+        padding-right: 26px;
+        padding-top: 22px;
+        padding-bottom: 18px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            Button {
+                text: "Open Music Folder…";
+                enabled: !root.importing;
+                clicked => { root.open-folder(); }
+            }
+            Button {
+                text: "Open Playlist…";
+                enabled: !root.importing;
+                clicked => { root.open-playlist(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 7px;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.track-title;
+                    font-size: 27px;
+                    font-weight: 650;
+                    color: #202a25;
+                    overflow: elide;
+                }
+                if root.artist != "" : Text {
+                    text: root.artist;
+                    color: #556158;
+                    overflow: elide;
+                }
+                Rectangle {
+                    background: @linear-gradient(115deg, #20242a, #111318);
+                    border-radius: 6px;
+                    clip: true;
+                    vertical-stretch: 1;
+                    if root.lyrics-notice != "" : Text {
+                        text: root.lyrics-notice;
+                        color: #d1d5db;
+                        width: parent.width - 28px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                    lyric-list := ListView {
+                        visible: root.lyrics-notice == "";
+                        horizontal-scrollbar-policy: always-off;
+                        for row in root.rows : Rectangle {
+                            height: line-layout.preferred-height + 8px;
+                            width: parent.width;
+                            clip: true;
+                            background: row.group == root.active-group ? #37332f : (hit.has-hover ? #292d34 : transparent);
+                            line-layout := FlexboxLayout {
+                                width: parent.width;
+                                y: 4px;
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                alignment: center;
+                                for cell in row.cells : LyricBlock {
+                                    cell: cell;
+                                    active: row.group == root.active-group;
+                                    translation: row.translation;
+                                    quote: row.quote;
+                                }
+                            }
+                            hit := TouchArea {
+                                enabled: root.ready;
+                                mouse-cursor: pointer;
+                                clicked => { root.seek(row.seek-seconds); root.follow(); }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                width: 244px;
+                background: #f9fbf9;
+                border-color: #cbd8cf;
+                border-width: 1px;
+                border-radius: 6px;
+                clip: true;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    Text {
+                        text: "Queue";
+                        color: #202a25;
+                        font-size: 16px;
+                        font-weight: 650;
+                    }
+                    LineEdit {
+                        text <=> root.query;
+                        placeholder-text: "Search queue";
+                        edited(text) => { root.filter-queue(text); }
+                    }
+                    if root.query != "" && root.queue.length == 0 : Text {
+                        text: "No matching tracks.";
+                        color: #556158;
+                    }
+                    if root.queue-notice != "" : Text {
+                        text: root.queue-notice;
+                        color: #556158;
+                        wrap: word-wrap;
+                    }
+                    queue-list := ListView {
+                        horizontal-scrollbar-policy: always-off;
+                        vertical-stretch: 1;
+                        for track in root.queue : Rectangle {
+                            height: 34px;
+                            width: parent.width;
+                            border-radius: 5px;
+                            background: track.source-index == root.selected-track ? #d0ebe0 : (track-hit.has-hover ? #e9f1ed : transparent);
+                            Text {
+                                x: 8px;
+                                width: parent.width - 16px;
+                                height: parent.height;
+                                text: track.title;
+                                color: #202a25;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            track-hit := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.select-track(track.source-index); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            background: #1d352d;
+            border-radius: 6px;
+            vertical-stretch: 0;
+            VerticalLayout {
+                padding: 6px;
+                spacing: 5px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        text: "Previous";
+                        enabled: root.can-previous;
+                        clicked => { root.playback-action(PlaybackAction.previous); }
+                    }
+                    Button {
+                        text: root.playing ? "Pause" : "Play";
+                        min-width: 82px;
+                        enabled: root.ready;
+                        clicked => { root.toggle-playback(); }
+                    }
+                    Button {
+                        text: "Next";
+                        enabled: root.can-next;
+                        clicked => { root.playback-action(PlaybackAction.next); }
+                    }
+                    Text {
+                        text: root.clock(root.position-seconds);
+                        color: #f0f5f1;
+                        min-width: 44px;
+                        vertical-alignment: center;
+                    }
+                    Slider {
+                        enabled: root.ready;
+                        maximum: max(0.1, root.duration-seconds);
+                        step: 0.01;
+                        value <=> root.position-seconds;
+                        horizontal-stretch: 1;
+                        changed => { root.scrubbing = true; }
+                        released(value) => { root.scrubbing = false; root.seek(value); }
+                    }
+                    Text {
+                        text: root.clock(root.duration-seconds);
+                        color: #d9e6dd;
+                        min-width: 44px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        text: root.shuffle ? "Shuffle: On" : "Shuffle: Off";
+                        clicked => { root.playback-action(PlaybackAction.shuffle); }
+                    }
+                    Button {
+                        text: root.repeat-label;
+                        min-width: 105px;
+                        clicked => { root.playback-action(PlaybackAction.repeat); }
+                    }
+                    Button {
+                        text: root.muted ? "Unmute" : "Mute";
+                        min-width: 71px;
+                        clicked => { root.playback-action(PlaybackAction.mute); }
+                    }
+                    Text {
+                        text: "Volume \{round(root.volume)}%";
+                        min-width: 86px;
+                        color: #f0f5f1;
+                        vertical-alignment: center;
+                    }
+                    Slider {
+                        value <=> root.volume;
+                        minimum: 0;
+                        maximum: 100;
+                        min-width: 46px;
+                        accessible-label: "Volume";
+                        changed(value) => { root.playback-value(PlaybackValue.volume, value); }
+                    }
+                    Text {
+                        text: "Speed \{round(root.speed)}%";
+                        min-width: 84px;
+                        color: #f0f5f1;
+                        vertical-alignment: center;
+                    }
+                    Slider {
+                        value <=> root.speed;
+                        minimum: 25;
+                        maximum: 200;
+                        min-width: 46px;
+                        accessible-label: "Playback speed";
+                        changed(value) => { root.playback-value(PlaybackValue.speed, value); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        text: root.loop-a < 0 ? "Set A" : "A \{root.loop-clock(root.loop-a)}";
+                        enabled: root.loop-available;
+                        clicked => { root.playback-action(PlaybackAction.set-a); }
+                    }
+                    Button {
+                        text: root.loop-b < 0 ? "Set B" : "B \{root.loop-clock(root.loop-b)}";
+                        enabled: root.loop-available && root.loop-a >= 0;
+                        clicked => { root.playback-action(PlaybackAction.set-b); }
+                    }
+                    Button {
+                        text: "Clear A–B";
+                        enabled: root.loop-a >= 0;
+                        clicked => { root.playback-action(PlaybackAction.clear-loop); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: root.gapless ? "Gapless: On" : "Gapless: Off";
+                        clicked => { root.playback-action(PlaybackAction.gapless); }
+                    }
+                    Text {
+                        text: root.crossfade < 0.25 ? "Crossfade: Off" : "Crossfade: \{round(root.crossfade * 2) / 2}s";
+                        min-width: 105px;
+                        color: #f0f5f1;
+                        vertical-alignment: center;
+                    }
+                    Slider {
+                        value <=> root.crossfade;
+                        minimum: 0;
+                        maximum: 10;
+                        step: 0.5;
+                        min-width: 85px;
+                        preferred-width: 150px;
+                        horizontal-stretch: 0;
+                        accessible-label: "Crossfade duration";
+                        released(value) => { root.playback-value(PlaybackValue.crossfade, value); }
+                    }
+                }
+            }
+        }
+        Text {
+            text: root.loop-notice == "" ? root.status : root.loop-notice;
+            font-size: 12px;
+            color: #556158;
+            overflow: elide;
+        }
+    }
+}
